@@ -27,7 +27,7 @@ class GitHubError extends Error {
 }
 
 export class GitHubClient {
-  constructor(private config: Config) {}
+  constructor(private config: Config, private cacheOrigin?: string) {}
 
   private async fetch<T>(url: string, authenticated = false): Promise<T> {
     const headers: Record<string, string> = {
@@ -42,6 +42,15 @@ export class GitHubClient {
       const resp = await fetch(url, { headers });
       if (!authenticated && resp.status === 404) {
         throw new GitHubError(404, "Repository or release not found");
+      }
+      if (!authenticated && (resp.status === 403 || resp.status === 429)) {
+        const exhausted = resp.headers.get("x-ratelimit-remaining") === "0";
+        const error = await resp.json().catch(() => null) as { message?: string } | null;
+        const secondary = /secondary rate limit/i.test(error?.message ?? "");
+        if (exhausted || secondary) {
+          const kind = exhausted ? "primary" : "secondary";
+          throw new GitHubError(resp.status, `GitHub ${kind} rate limit reached (HTTP ${resp.status})`);
+        }
       }
       if (!resp.ok) throw new GitHubError(resp.status);
       return await resp.json() as T;
@@ -91,7 +100,20 @@ export class GitHubClient {
 
     const channel = release || "latest";
     const key = JSON.stringify([baseUrl.toLowerCase(), channel]);
+    // Cache API entries survive isolate turnover in the same Cloudflare data center.
+    const edgeKey = this.cacheOrigin && new URL("/.internal/public-release-v1", this.cacheOrigin);
+    let edge: Cache | undefined;
     let metadata = releases.get(key);
+    if (!metadata && edgeKey && typeof caches !== "undefined") {
+      edgeKey.searchParams.set("lookup", key);
+      try {
+        edge = await caches.open("public-releases-v1");
+        const hit = await edge.match(edgeKey.href);
+        if (hit) metadata = await hit.json() as GHRelease;
+      } catch {
+        // Cache availability must not prevent a public GitHub lookup.
+      }
+    }
     if (!metadata) {
       if (channel === "preview") {
         // fetch all releases and find the newest prerelease by published date
@@ -130,6 +152,12 @@ export class GitHubClient {
       if (metadata.assets.length) {
         const ttl = channel === "latest" || channel === "preview" ? 5 * 60_000 : CACHE_TTL;
         releases.set(key, metadata, { ttl });
+        if (edge && edgeKey) {
+          const response = Response.json(metadata, {
+            headers: { "Cache-Control": `public, max-age=${ttl / 1000}` },
+          });
+          await edge.put(edgeKey.href, response).catch(() => {});
+        }
       }
     }
     release = metadata.tag_name;

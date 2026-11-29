@@ -54,3 +54,18 @@ test("missing public repository reports not found for latest and preview", async
     assert.equal(await response.text(), "Repository or release not found");
   }
 });
+
+test("public lookup reads shared metadata without a GitHub request", async (t) => {
+  const asset = { name: "edge-linux-amd64.tar.gz", size: 100, browser_download_url: "https://github.com/demo/edge/releases/download/v3/edge-linux-amd64.tar.gz" };
+  const cache = { match: async (key) => {
+    assert.ok(key.startsWith("https://installer.test/.internal/public-release-v1?lookup="));
+    return Response.json({ tag_name: "v3", assets: [asset] });
+  }};
+  const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: { open: async () => cache } });
+  t.after(() => original ? Object.defineProperty(globalThis, "caches", original) : delete globalThis.caches);
+  const upstream = t.mock.method(globalThis, "fetch");
+  const response = await worker.fetch(new Request("https://installer.test/demo/edge.json"), {});
+  assert.equal((await response.json()).resolvedRelease, "v3");
+  assert.equal(upstream.mock.callCount(), 0);
+});

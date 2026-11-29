@@ -33,7 +33,7 @@ export default {
       token: env.GITHUB_TOKEN || env.GH_TOKEN || "",
     };
 
-    const app = createApp(config);
+    const app = createApp(config, new URL(request.url).origin);
     return app.fetch(request);
   },
 };
