@@ -17,60 +17,50 @@ import { LRUCache } from "lru-cache";
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour in ms
 const CACHE_MAX_SIZE = 1000; // Maximum number of entries
 
+// Shared by requests handled by the same Worker isolate. Only public metadata enters it.
+const releases = new LRUCache<string, GHRelease>({ max: CACHE_MAX_SIZE, ttl: CACHE_TTL });
+
+class GitHubError extends Error {
+  constructor(readonly status: number, message = `GitHub request failed (HTTP ${status})`) {
+    super(message);
+  }
+}
+
 export class GitHubClient {
-  private config: Config;
-  private cache = new LRUCache<string, QueryResult>({
-    max: CACHE_MAX_SIZE,
-    ttl: CACHE_TTL,
-  });
+  constructor(private config: Config) {}
 
-  constructor(config: Config) {
-    this.config = config;
-  }
-
-  private cacheKey(q: Query): string {
-    return JSON.stringify(q);
-  }
-
-  private async fetch<T>(url: string): Promise<T> {
+  private async fetch<T>(url: string, authenticated = false): Promise<T> {
     const headers: Record<string, string> = {
       Accept: "application/vnd.github.v3+json",
       "User-Agent": "captainsafia/installer",
     };
-    if (this.config.token) {
+    if (authenticated && this.config.token) {
       headers["Authorization"] = `Bearer ${this.config.token}`;
     }
 
-    const resp = await fetch(url, { headers });
-    if (resp.status === 404) {
-      throw new Error(`not found: ${url}`);
+    try {
+      const resp = await fetch(url, { headers });
+      if (!authenticated && resp.status === 404) {
+        throw new GitHubError(404, "Repository or release not found");
+      }
+      if (!resp.ok) throw new GitHubError(resp.status);
+      return await resp.json() as T;
+    } catch (err) {
+      if (err instanceof GitHubError) throw err;
+      throw new Error("Could not read the GitHub response");
     }
-    if (!resp.ok) {
-      const body = await resp.text();
-      throw new Error(`${resp.statusText} ${body}`);
-    }
-    return resp.json() as Promise<T>;
   }
 
-  async execute(q: Query): Promise<QueryResult> {
-    const key = this.cacheKey(q);
-    const cached = this.cache.get(key);
-    if (cached) {
-      return cached;
-    }
-
+  async execute(q: Query, prNumber?: number): Promise<QueryResult> {
     const ts = new Date();
     
-    // Check if this is a PR artifact request
-    const prMatch = q.release.match(/^pr#(\d+)$/);
     let release: string;
     let assets: Asset[];
     
-    if (prMatch) {
-      const prNumber = parseInt(prMatch[1], 10);
+    if (prNumber !== undefined) {
       ({ release, assets } = await this.getArtifactsForPR(q, prNumber));
     } else {
-      ({ release, assets } = await this.getAssetsNoCache(q));
+      ({ release, assets } = await this.getReleaseAssets(q));
     }
 
     if (q.release === "" && release !== "") {
@@ -86,11 +76,10 @@ export class GitHubClient {
       m1Asset: hasM1(assets),
     };
 
-    this.cache.set(key, result);
     return result;
   }
 
-  private async getAssetsNoCache(
+  private async getReleaseAssets(
     q: Query
   ): Promise<{ release: string; assets: Asset[] }> {
     const user = q.user;
@@ -100,47 +89,51 @@ export class GitHubClient {
     console.log(`fetching asset info for ${user}/${repo}@${release}`);
     const baseUrl = `https://api.github.com/repos/${user}/${repo}/releases`;
 
-    let ghas: GHAsset[] = [];
+    const channel = release || "latest";
+    const key = JSON.stringify([baseUrl.toLowerCase(), channel]);
+    let metadata = releases.get(key);
+    if (!metadata) {
+      if (channel === "preview") {
+        // fetch all releases and find the newest prerelease by published date
+        const ghrs = await this.fetch<GHRelease[]>(baseUrl);
+        let newestPrerelease: GHRelease | null = null;
+        let newestTime: Date | null = null;
 
-    if (release === "" || release === "latest") {
-      const ghr = await this.fetch<GHRelease>(`${baseUrl}/latest`);
-      release = ghr.tag_name;
-      ghas = ghr.assets;
-    } else if (release === "preview") {
-      // fetch all releases and find the newest prerelease by published date
-      const ghrs = await this.fetch<GHRelease[]>(baseUrl);
-      let newestPrerelease: GHRelease | null = null;
-      let newestTime: Date | null = null;
+        for (const ghr of ghrs) {
+          if (!ghr.prerelease) continue;
+          const publishedAt = new Date(ghr.published_at);
+          if (!newestPrerelease || publishedAt > newestTime!) {
+            newestPrerelease = ghr;
+            newestTime = publishedAt;
+          }
+        }
 
-      for (const ghr of ghrs) {
-        if (!ghr.prerelease) continue;
-        const publishedAt = new Date(ghr.published_at);
-        if (!newestPrerelease || publishedAt > newestTime!) {
-          newestPrerelease = ghr;
-          newestTime = publishedAt;
+        if (!newestPrerelease) {
+          throw new Error("no prerelease versions found");
+        }
+        metadata = newestPrerelease;
+      } else {
+        const pinned = channel !== "latest";
+        const path = pinned ? `tags/${encodeURIComponent(channel)}` : "latest";
+        try {
+          metadata = await this.fetch<GHRelease>(`${baseUrl}/${path}`);
+        } catch (err) {
+          if (pinned && err instanceof GitHubError && err.status === 404) {
+            throw new Error(`release tag '${release}' not found`);
+          }
+          throw err;
         }
       }
-
-      if (!newestPrerelease) {
-        throw new Error("no prerelease versions found");
+      if (!metadata?.tag_name || !Array.isArray(metadata.assets)) {
+        throw new Error("Could not read the GitHub release metadata");
       }
-      release = newestPrerelease.tag_name;
-      ghas = newestPrerelease.assets;
-      console.log(
-        `found newest prerelease: ${release} (published ${newestTime!.toISOString()})`
-      );
-    } else {
-      try {
-        const ghr = await this.fetch<GHRelease>(
-          `${baseUrl}/tags/${encodeURIComponent(release)}`
-        );
-        release = ghr.tag_name;
-        ghas = ghr.assets;
-      } catch {
-        throw new Error(`release tag '${release}' not found`);
+      if (metadata.assets.length) {
+        const ttl = channel === "latest" || channel === "preview" ? 5 * 60_000 : CACHE_TTL;
+        releases.set(key, metadata, { ttl });
       }
     }
-
+    release = metadata.tag_name;
+    const ghas = metadata.assets;
     if (ghas.length === 0) {
       throw new Error("no assets found");
     }
@@ -155,8 +148,7 @@ export class GitHubClient {
     let foundLinuxAMD64 = false;
 
     for (const ga of ghas) {
-      // Use the API URL which supports Accept: application/octet-stream for downloads
-      const url = ga.url;
+      const url = ga.browser_download_url || ga.url;
       let fext = getFileExt(ga.name);
       if (fext === "" && ga.size > 1024 * 1024) {
         fext = ".bin"; // +1MB binary
@@ -286,14 +278,14 @@ export class GitHubClient {
 
     // Get PR details to find the head branch
     const prUrl = `https://api.github.com/repos/${user}/${repo}/pulls/${prNumber}`;
-    const pr = await this.fetch<GHPullRequest>(prUrl);
+    const pr = await this.fetch<GHPullRequest>(prUrl, true);
     const headBranch = pr.head.ref;
 
     console.log(`PR #${prNumber} head branch: ${headBranch}`);
 
     // Find workflow runs for the head branch
     const runsUrl = `https://api.github.com/repos/${user}/${repo}/actions/runs?branch=${encodeURIComponent(headBranch)}&status=completed&per_page=100`;
-    const runsResp = await this.fetch<GHWorkflowRunsResponse>(runsUrl);
+    const runsResp = await this.fetch<GHWorkflowRunsResponse>(runsUrl, true);
 
     // Find runs that succeeded, triggered by pull_request event, and have pr-publish in path
     // Path format: '.github/workflows/pr-publish.yml'
@@ -325,7 +317,7 @@ export class GitHubClient {
 
       // Fetch artifacts for this run
       const artifactsUrl = `https://api.github.com/repos/${user}/${repo}/actions/runs/${run.id}/artifacts`;
-      const artifactsResp = await this.fetch<GHArtifactsResponse>(artifactsUrl);
+      const artifactsResp = await this.fetch<GHArtifactsResponse>(artifactsUrl, true);
 
       if (artifactsResp.artifacts.length === 0) {
         console.log(`  no artifacts found, trying next run...`);
@@ -588,8 +580,7 @@ export class GitHubClient {
     let url = "";
     for (const ga of ghas) {
       if (this.isChecksumFile(ga)) {
-        // Use API URL with Accept header for binary download
-        url = ga.url;
+        url = ga.browser_download_url || ga.url;
         break;
       }
     }
@@ -600,9 +591,6 @@ export class GitHubClient {
         Accept: "application/octet-stream",
         "User-Agent": "installer",
       };
-      if (this.config.token) {
-        headers["Authorization"] = `token ${this.config.token}`;
-      }
       const resp = await fetch(url, { headers, redirect: "follow" });
       if (!resp.ok) return {};
       const text = await resp.text();

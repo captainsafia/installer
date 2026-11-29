@@ -117,7 +117,7 @@ function createSuccessResponse(
 }
 
 /** Build common query parameters from request */
-function buildQueryParams(c: Context): Partial<Query> {
+function buildQueryParams(c: Context) {
   return {
     insecure: c.req.query("insecure") === "1",
     asProgram: c.req.query("as") || "",
@@ -183,7 +183,7 @@ export function createApp(config: Config): Hono {
     };
 
     try {
-      const result = await client.execute(q);
+      const result = await client.execute(q, prNumber);
       return createSuccessResponse(c, result, responseType);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
