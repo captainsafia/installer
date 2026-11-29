@@ -16,7 +16,8 @@
   "dependencies": {
     "@hono/node-server": "^1.13.8",
     "hono": "4.11.3",
-    "lru-cache": "^11.2.4"
+    "lru-cache": "^11.2.4",
+    "universal-github-app-jwt": "^2.2.2"
   },
   "devDependencies": {
     "@types/node": "^22",
