@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     name: Build & Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,10 +28,21 @@ jobs:
       - name: Build
         run: bun run build
 
+      - name: Set up Node.js
+        if: hashFiles('tests/*.test.mjs') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run Node regression tests
+        if: hashFiles('tests/*.test.mjs') != ''
+        run: node --import tsx --test tests/*.test.mjs
+
       - name: Install Hurl
         run: |
-          curl -LO https://github.com/Orange-OpenSource/hurl/releases/download/4.2.0/hurl_4.2.0_amd64.deb
-          sudo dpkg -i hurl_4.2.0_amd64.deb
+          curl -fLO https://github.com/Orange-OpenSource/hurl/releases/download/4.2.0/hurl_4.2.0_amd64.deb
+          sudo apt-get update
+          sudo apt-get install -y ./hurl_4.2.0_amd64.deb
 
       - name: Start server
         run: bun run start &
