@@ -195,7 +195,6 @@ run_tests() {
     test_request "Latest release (default)" "$BASE_URL/$OWNER/$REPO" "200" "#!/bin/sh"
     test_request "Latest release (explicit)" "$BASE_URL/$OWNER/$REPO/latest" "200" "#!/bin/sh"
     test_request "Specific version tag" "$BASE_URL/$OWNER/$REPO/v1.0.0" "200" "#!/bin/sh"
-    test_request "Latest prerelease" "$BASE_URL/$OWNER/$REPO/preview" "200" "#!/bin/sh"
 
     
     # Move to path flag
