@@ -38,6 +38,11 @@ jobs:
         if: hashFiles('tests/*.test.mjs') != ''
         run: node --import tsx --test tests/*.test.mjs
 
+      - name: Check installation token reads on this repository and an unrelated public repository
+        run: node scripts/check-installation-reads.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Install Hurl
         run: |
           curl -fLO https://github.com/Orange-OpenSource/hurl/releases/download/4.2.0/hurl_4.2.0_amd64.deb

@@ -1,3 +1,4 @@
+import type { AppEnvironment } from "./github-app";
 import { createApp } from "./handler";
 import type { Config } from "./config";
 
@@ -5,7 +6,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env {
+export interface Env extends AppEnvironment {
   USER?: string;
   GITHUB_TOKEN?: string;
   GH_TOKEN?: string;
@@ -27,6 +28,7 @@ export default {
     }
 
     const config: Config = {
+      app: env,
       host: "0.0.0.0",
       port: 8080,
       user: env.USER || "captainsafia",

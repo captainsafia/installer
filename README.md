@@ -169,3 +169,39 @@ Configuration via environment variables:
 | `USER` | Default GitHub user | `captainsafia` |
 | `GITHUB_TOKEN` | GitHub API token (for rate limiting and PR artifacts) | N/A |
 | `GH_TOKEN` | Alias for `GITHUB_TOKEN` | N/A |
+### Optional GitHub App for public releases
+
+Each deployer can register a private GitHub App under their own user or organization.
+Set its homepage to the installer URL, disable webhooks, and leave user authorization
+and callbacks unconfigured. Grant **Contents: read-only** and the required
+**Metadata: read-only** repository permission. Install it on **Only select repositories**
+and select one public repository you control.
+
+Set these Worker variables in your own deployment:
+
+| Variable | Value |
+| --- | --- |
+| `GITHUB_APP_ID` | Numeric App ID from the App settings |
+| `GITHUB_APP_INSTALLATION_ID` | Numeric installation ID from the installation settings URL |
+| `GITHUB_APP_REPOSITORY_ID` | Numeric ID of the selected repository, available from `gh api repos/OWNER/REPO --jq .id` |
+
+Generate a private key under the App settings. From your own Worker project, send the
+key to Wrangler as a secret in the PKCS#8 PEM format supported by Workers:
+
+```sh
+openssl pkcs8 -topk8 -nocrypt -in downloaded-app-key.pem | npx wrangler secret put GITHUB_APP_PRIVATE_KEY
+```
+
+Keep the downloaded key private. Node deployments use the same environment names.
+With all four settings omitted, the installer uses its existing anonymous release lookup.
+
+Latest and pinned public release metadata can use the installation quota. Tokens
+request read-only contents for exactly the configured repository and refresh before
+expiry. For other public repositories, GitHub may allow reads or deny access under
+the installation or organization policy. Missing or explicitly inaccessible resources
+fall back to the anonymous route. Rate-limit errors are returned directly.
+
+The installer verifies public repository visibility, rejects drafts, and checks the
+published tag anonymously before using authenticated metadata. It never adds those
+results to the shared release cache. Preview discovery, asset and checksum downloads,
+and PR artifact credentials keep their existing behavior.

@@ -1,3 +1,4 @@
+import { appRelease, readApp } from "./github-app";
 import type { Config } from "./config";
 import type {
   Query,
@@ -137,6 +138,10 @@ export class GitHubClient {
       } catch {
         // Cache availability must not prevent a public GitHub lookup.
       }
+    }
+    if (!metadata && this.config.app && channel !== "preview") {
+      const app = readApp(this.config.app);
+      if (app) metadata = await appRelease(app, user, repo, channel);
     }
     if (!metadata) {
       if (channel === "preview") {
