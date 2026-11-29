@@ -45,9 +45,10 @@ jobs:
           sudo apt-get install -y ./hurl_4.2.0_amd64.deb
 
       - name: Start server
-        run: bun run start &
+        run: node --import ./scripts/ci-github-fetch.mjs dist/index.js &
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HTTP_HOST: 127.0.0.1
           PORT: 3000
 
       - name: Wait for server

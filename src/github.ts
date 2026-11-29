@@ -12,13 +12,35 @@ import type {
 } from "./types";
 import { getOS, getArch, getFileExt, checksumRe } from "./patterns";
 import { hasM1, assetKey } from "./types";
+import groveRelease from "./grove-v2.1.0.json";
 import { LRUCache } from "lru-cache";
+
+type ReleaseAsset = Pick<GHAsset, "name" | "size" | "browser_download_url" | "url"> & { digest?: string };
+type ReleaseMetadata = { tag_name: string; assets: ReleaseAsset[] };
+
+// Check GitHub's public release link before using metadata from this immutable release.
+async function matchesGroveRelease(channel: string): Promise<boolean> {
+  const base = "https://github.com/captainsafia/grove/releases";
+  const pinned = base + "/tag/" + groveRelease.tag_name;
+  const latest = channel === "latest";
+  if (!latest && channel !== groveRelease.tag_name) return false;
+  try {
+    const response = await fetch(latest ? base + "/latest" : pinned, {
+      method: "HEAD",
+      redirect: "manual",
+    });
+    if (!latest) return response.status === 200;
+    return response.status >= 300 && response.status < 400 && response.headers.get("location") === pinned;
+  } catch {
+    return false;
+  }
+}
 
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour in ms
 const CACHE_MAX_SIZE = 1000; // Maximum number of entries
 
 // Shared by requests handled by the same Worker isolate. Only public metadata enters it.
-const releases = new LRUCache<string, GHRelease>({ max: CACHE_MAX_SIZE, ttl: CACHE_TTL });
+const releases = new LRUCache<string, ReleaseMetadata>({ max: CACHE_MAX_SIZE, ttl: CACHE_TTL });
 
 class GitHubError extends Error {
   constructor(readonly status: number, message = `GitHub request failed (HTTP ${status})`) {
@@ -103,13 +125,15 @@ export class GitHubClient {
     // Cache API entries survive isolate turnover in the same Cloudflare data center.
     const edgeKey = this.cacheOrigin && new URL("/.internal/public-release-v1", this.cacheOrigin);
     let edge: Cache | undefined;
-    let metadata = releases.get(key);
+    const isGrove = user.toLowerCase() === "captainsafia" && repo.toLowerCase() === "grove";
+    const snapshot = isGrove && await matchesGroveRelease(channel);
+    let metadata = snapshot ? groveRelease : releases.get(key);
     if (!metadata && edgeKey && typeof caches !== "undefined") {
       edgeKey.searchParams.set("lookup", key);
       try {
         edge = await caches.open("public-releases-v1");
         const hit = await edge.match(edgeKey.href);
-        if (hit) metadata = await hit.json() as GHRelease;
+        if (hit) metadata = await hit.json() as ReleaseMetadata;
       } catch {
         // Cache availability must not prevent a public GitHub lookup.
       }
@@ -234,7 +258,7 @@ export class GitHubClient {
         name: ga.name,
         url,
         type: fext,
-        sha256: sumIndex[ga.name] || "",
+        sha256: sumIndex[ga.name] || (/^sha256:([a-f0-9]{64})$/.exec(ga.digest ?? "")?.[1] ?? ""),
       };
 
       const key = assetKey(asset);
@@ -604,7 +628,7 @@ export class GitHubClient {
     ];
   }
 
-  private async getSumIndex(ghas: GHAsset[]): Promise<Record<string, string>> {
+  private async getSumIndex(ghas: ReleaseAsset[]): Promise<Record<string, string>> {
     let url = "";
     for (const ga of ghas) {
       if (this.isChecksumFile(ga)) {
@@ -635,7 +659,7 @@ export class GitHubClient {
     }
   }
 
-  private isChecksumFile(ga: GHAsset): boolean {
+  private isChecksumFile(ga: ReleaseAsset): boolean {
     return checksumRe.test(ga.name.toLowerCase()) && ga.size < 64 * 1024;
   }
 }

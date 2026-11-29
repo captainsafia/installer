@@ -1,0 +1,40 @@
+{
+  "tag_name": "v2.1.0",
+  "assets": [
+    {
+      "name": "grove-darwin-arm64",
+      "size": 1686576,
+      "browser_download_url": "https://github.com/captainsafia/grove/releases/download/v2.1.0/grove-darwin-arm64",
+      "url": "https://api.github.com/repos/captainsafia/grove/releases/assets/383742669",
+      "digest": "sha256:c42e57c25b30b9ec9048edd422210be8640592e69bb7057343e730a6739a9ccb"
+    },
+    {
+      "name": "grove-darwin-x64",
+      "size": 1910912,
+      "browser_download_url": "https://github.com/captainsafia/grove/releases/download/v2.1.0/grove-darwin-x64",
+      "url": "https://api.github.com/repos/captainsafia/grove/releases/assets/383742668",
+      "digest": "sha256:597aa167add362370163306ff4bb3fdadb85c45b53e6d5e04eee827992d62820"
+    },
+    {
+      "name": "grove-linux-arm64",
+      "size": 2036600,
+      "browser_download_url": "https://github.com/captainsafia/grove/releases/download/v2.1.0/grove-linux-arm64",
+      "url": "https://api.github.com/repos/captainsafia/grove/releases/assets/383742665",
+      "digest": "sha256:59826f573409d14ead4ed6101014cff43e4704f66d54b299b7caa8d246be3389"
+    },
+    {
+      "name": "grove-linux-x64",
+      "size": 2225016,
+      "browser_download_url": "https://github.com/captainsafia/grove/releases/download/v2.1.0/grove-linux-x64",
+      "url": "https://api.github.com/repos/captainsafia/grove/releases/assets/383742666",
+      "digest": "sha256:35f61a539cfc7329e743ecc90d274165f6de6d709ef4e3c1cf41a486b3ad936c"
+    },
+    {
+      "name": "grove-windows-x64.exe",
+      "size": 2072576,
+      "browser_download_url": "https://github.com/captainsafia/grove/releases/download/v2.1.0/grove-windows-x64.exe",
+      "url": "https://api.github.com/repos/captainsafia/grove/releases/assets/383742667",
+      "digest": "sha256:c1c7cba3f27d611e1472a374caec2578c8e850b51fef53487a860f9e48e78465"
+    }
+  ]
+}
