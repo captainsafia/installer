@@ -42,3 +42,15 @@ test("Worker keeps public releases anonymous and PR lookups authenticated", asyn
   await request("pr/7");
   assert.equal(calls.at(-1).auth, "Bearer test-worker-token");
 });
+
+test("missing public repository reports not found for latest and preview", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("private upstream details", { status: 404 }));
+  for (const route of ["missing", "missing/preview"]) {
+    const request = new Request("https://installer.test/demo/" + route, {
+      headers: { Accept: "application/json" },
+    });
+    const response = await worker.fetch(request, {});
+    assert.equal(response.status, 502);
+    assert.equal(await response.text(), "Repository or release not found");
+  }
+});

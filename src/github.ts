@@ -21,8 +21,8 @@ const CACHE_MAX_SIZE = 1000; // Maximum number of entries
 const releases = new LRUCache<string, GHRelease>({ max: CACHE_MAX_SIZE, ttl: CACHE_TTL });
 
 class GitHubError extends Error {
-  constructor(readonly status: number) {
-    super(`GitHub request failed (HTTP ${status})`);
+  constructor(readonly status: number, message = `GitHub request failed (HTTP ${status})`) {
+    super(message);
   }
 }
 
@@ -40,6 +40,9 @@ export class GitHubClient {
 
     try {
       const resp = await fetch(url, { headers });
+      if (!authenticated && resp.status === 404) {
+        throw new GitHubError(404, "Repository or release not found");
+      }
       if (!resp.ok) throw new GitHubError(resp.status);
       return await resp.json() as T;
     } catch (err) {
