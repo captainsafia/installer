@@ -54,3 +54,43 @@ test("missing public repository reports not found for latest and preview", async
     assert.equal(await response.text(), "Repository or release not found");
   }
 });
+
+test("public lookup reads shared metadata without a GitHub request", async (t) => {
+  const asset = { name: "edge-linux-amd64.tar.gz", size: 100, browser_download_url: "https://github.com/demo/edge/releases/download/v3/edge-linux-amd64.tar.gz" };
+  const cache = { match: async (key) => {
+    assert.ok(key.startsWith("https://installer.test/.internal/public-release-v1?lookup="));
+    return Response.json({ tag_name: "v3", assets: [asset] });
+  }};
+  const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: { open: async () => cache } });
+  t.after(() => original ? Object.defineProperty(globalThis, "caches", original) : delete globalThis.caches);
+  const upstream = t.mock.method(globalThis, "fetch");
+  const response = await worker.fetch(new Request("https://installer.test/demo/edge.json"), {});
+  assert.equal((await response.json()).resolvedRelease, "v3");
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("Grove snapshot requires the exact public release and reports its checksums", async (t) => {
+  const pinned = "https://github.com/captainsafia/grove/releases/tag/v2.1.0";
+  let current = pinned;
+  let publicTag = true;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init.method === "HEAD") {
+      assert.equal(init.redirect, "manual");
+      assert.equal(new Headers(init.headers).has("Authorization"), false);
+      return url.endsWith("/latest") ? Response.redirect(current) : new Response(null, { status: publicTag ? 200 : 404 });
+    }
+    return new Response(null, { status: 403 });
+  });
+  const request = (tag) => worker.fetch(new Request("https://installer.test/captainsafia/grove/" + tag + ".json"), {});
+  for (const tag of ["latest", "v2.1.0"]) {
+    const result = await (await request(tag)).json();
+    assert.equal(result.resolvedRelease, "v2.1.0");
+    assert.equal(result.assets.length, 5);
+    assert.ok(result.assets.every(a => /^[a-f0-9]{64}$/.test(a.sha256)));
+  }
+  current = pinned.replace("v2.1.0", "v2.2.0");
+  assert.equal((await request("latest")).status, 502);
+  publicTag = false;
+  assert.equal((await request("v2.1.0")).status, 502);
+});

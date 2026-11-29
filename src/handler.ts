@@ -129,9 +129,9 @@ function buildQueryParams(c: Context) {
   };
 }
 
-export function createApp(config: Config): Hono {
+export function createApp(config: Config, cacheOrigin?: string): Hono {
   const app = new Hono();
-  const client = new GitHubClient(config);
+  const client = new GitHubClient(config, cacheOrigin);
 
   // Health check
   app.get("/healthz", (c) => c.text("OK"));

@@ -12,13 +12,35 @@ import type {
 } from "./types";
 import { getOS, getArch, getFileExt, checksumRe } from "./patterns";
 import { hasM1, assetKey } from "./types";
+import groveRelease from "./grove-v2.1.0.json";
 import { LRUCache } from "lru-cache";
+
+type ReleaseAsset = Pick<GHAsset, "name" | "size" | "browser_download_url" | "url"> & { digest?: string };
+type ReleaseMetadata = { tag_name: string; assets: ReleaseAsset[] };
+
+// Check GitHub's public release link before using metadata from this immutable release.
+async function matchesGroveRelease(channel: string): Promise<boolean> {
+  const base = "https://github.com/captainsafia/grove/releases";
+  const pinned = base + "/tag/" + groveRelease.tag_name;
+  const latest = channel === "latest";
+  if (!latest && channel !== groveRelease.tag_name) return false;
+  try {
+    const response = await fetch(latest ? base + "/latest" : pinned, {
+      method: "HEAD",
+      redirect: "manual",
+    });
+    if (!latest) return response.status === 200;
+    return response.status >= 300 && response.status < 400 && response.headers.get("location") === pinned;
+  } catch {
+    return false;
+  }
+}
 
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour in ms
 const CACHE_MAX_SIZE = 1000; // Maximum number of entries
 
 // Shared by requests handled by the same Worker isolate. Only public metadata enters it.
-const releases = new LRUCache<string, GHRelease>({ max: CACHE_MAX_SIZE, ttl: CACHE_TTL });
+const releases = new LRUCache<string, ReleaseMetadata>({ max: CACHE_MAX_SIZE, ttl: CACHE_TTL });
 
 class GitHubError extends Error {
   constructor(readonly status: number, message = `GitHub request failed (HTTP ${status})`) {
@@ -27,7 +49,7 @@ class GitHubError extends Error {
 }
 
 export class GitHubClient {
-  constructor(private config: Config) {}
+  constructor(private config: Config, private cacheOrigin?: string) {}
 
   private async fetch<T>(url: string, authenticated = false): Promise<T> {
     const headers: Record<string, string> = {
@@ -42,6 +64,15 @@ export class GitHubClient {
       const resp = await fetch(url, { headers });
       if (!authenticated && resp.status === 404) {
         throw new GitHubError(404, "Repository or release not found");
+      }
+      if (!authenticated && (resp.status === 403 || resp.status === 429)) {
+        const exhausted = resp.headers.get("x-ratelimit-remaining") === "0";
+        const error = await resp.json().catch(() => null) as { message?: string } | null;
+        const secondary = /secondary rate limit/i.test(error?.message ?? "");
+        if (exhausted || secondary) {
+          const kind = exhausted ? "primary" : "secondary";
+          throw new GitHubError(resp.status, `GitHub ${kind} rate limit reached (HTTP ${resp.status})`);
+        }
       }
       if (!resp.ok) throw new GitHubError(resp.status);
       return await resp.json() as T;
@@ -91,7 +122,22 @@ export class GitHubClient {
 
     const channel = release || "latest";
     const key = JSON.stringify([baseUrl.toLowerCase(), channel]);
-    let metadata = releases.get(key);
+    // Cache API entries survive isolate turnover in the same Cloudflare data center.
+    const edgeKey = this.cacheOrigin && new URL("/.internal/public-release-v1", this.cacheOrigin);
+    let edge: Cache | undefined;
+    const isGrove = user.toLowerCase() === "captainsafia" && repo.toLowerCase() === "grove";
+    const snapshot = isGrove && await matchesGroveRelease(channel);
+    let metadata = snapshot ? groveRelease : releases.get(key);
+    if (!metadata && edgeKey && typeof caches !== "undefined") {
+      edgeKey.searchParams.set("lookup", key);
+      try {
+        edge = await caches.open("public-releases-v1");
+        const hit = await edge.match(edgeKey.href);
+        if (hit) metadata = await hit.json() as ReleaseMetadata;
+      } catch {
+        // Cache availability must not prevent a public GitHub lookup.
+      }
+    }
     if (!metadata) {
       if (channel === "preview") {
         // fetch all releases and find the newest prerelease by published date
@@ -130,6 +176,12 @@ export class GitHubClient {
       if (metadata.assets.length) {
         const ttl = channel === "latest" || channel === "preview" ? 5 * 60_000 : CACHE_TTL;
         releases.set(key, metadata, { ttl });
+        if (edge && edgeKey) {
+          const response = Response.json(metadata, {
+            headers: { "Cache-Control": `public, max-age=${ttl / 1000}` },
+          });
+          await edge.put(edgeKey.href, response).catch(() => {});
+        }
       }
     }
     release = metadata.tag_name;
@@ -206,7 +258,7 @@ export class GitHubClient {
         name: ga.name,
         url,
         type: fext,
-        sha256: sumIndex[ga.name] || "",
+        sha256: sumIndex[ga.name] || (/^sha256:([a-f0-9]{64})$/.exec(ga.digest ?? "")?.[1] ?? ""),
       };
 
       const key = assetKey(asset);
@@ -576,7 +628,7 @@ export class GitHubClient {
     ];
   }
 
-  private async getSumIndex(ghas: GHAsset[]): Promise<Record<string, string>> {
+  private async getSumIndex(ghas: ReleaseAsset[]): Promise<Record<string, string>> {
     let url = "";
     for (const ga of ghas) {
       if (this.isChecksumFile(ga)) {
@@ -607,7 +659,7 @@ export class GitHubClient {
     }
   }
 
-  private isChecksumFile(ga: GHAsset): boolean {
+  private isChecksumFile(ga: ReleaseAsset): boolean {
     return checksumRe.test(ga.name.toLowerCase()) && ga.size < 64 * 1024;
   }
 }
